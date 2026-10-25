@@ -236,8 +236,11 @@ models:
     - unique
     - not_null
   - name: product_category_name_english
-    description: >
+    description: |
       Product category name in english, translated from portuguese using stg_product_category_name_translation model.
+      Note: most values are English, but two categories stay in Portuguese because the translation table doesn't include them,
+      and 'unknown category' marks products with no category in the source, and isn't a real Olist category.
+      Inner join silently dropped 623 products and affected 1627 rows so a left join plus fallback was used.
   - name: product_weight_g
     description: |
       Weight of the product in grams.

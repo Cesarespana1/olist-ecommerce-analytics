@@ -110,8 +110,14 @@ olist-ecommerce-analytics/
 │   │                           dim_customers, dim_date, dim_geolocation, dim_orders,
 │   │                           dim_products, dim_sellers,
 │   │                           fact_order_items, fact_payments, fact_reviews
-│   ├── analyses/               bq1_delivery_delay_review_score.sql, bq1_delay_review_correlation.sql
+│   ├── analyses/               bq1_delivery_delay_review_score.sql, bq1_delay_review_correlation.sql,
+│   │                           bq2_category_revenue_satisfaction.sql, bq2_region_revenue_satisfaction.sql,
+│   │                           bq2_region_lateness_check.sql
 │   │                           (compiled with ref(), never materialized; one query per file, bqN_ prefix)
+│   ├── scratch/                gitignored via *.session.sql — exploration only. Deliberately OUTSIDE
+│   │                           every configured dbt path: a .sql file under models/ or analyses/ would
+│   │                           be parsed as a node. No ref() here (never compiled); move finished
+│   │                           queries to analyses/ and delete them from scratch, so only one copy exists
 │   ├── macros/                 empty
 │   ├── tests/                  empty (no singular tests; all are generic, in schema.yml)
 │   └── target/                 gitignored — holds static_index.html for dbt docs
@@ -136,6 +142,8 @@ dbt_project/profiles.yml now lives in the repo instead of ~/.dbt/, using env_var
 staging schema.yml written — 74 tests. Split rationale: staging asserts what the source and the casting own (natural-key uniqueness, composite grains, accepted_values, accepted_range, source referential integrity), marts asserts what the dimensional model itself creates (surrogate keys, FKs into dims, calculated columns). Passthrough not_null tests were REMOVED from marts to stop duplicating what staging now covers
 Source referential integrity added at staging (6 relationships tests, all 0 orphans): order_items to orders/products/sellers, payments to orders, reviews to orders, orders to customers. Rationale specific to this project: load.py is a CHUNKED streaming loader, so an interrupted load leaves orphan rows — this is the layer that answers "did the ingestion actually finish?" Marts relationships tests cannot catch it, since they check FKs against dims staging already built
 Business question 1 answered in SQL (dbt_project/analyses/bq1_*): bucketed per-order average score plus Pearson r = -0.27 (r² ≈ 0.07, n = 95,824 reviewed delivered orders). Scores are flat on the early side (4.32 -> 4.04) and drop ~1 star crossing the promised date (4.04 -> 2.99), flooring near 1.7. Findings and caveats live in the analysis files themselves
+Business question 2 answered in SQL (dbt_project/analyses/bq2_*): revenue = GMV (sum(price); Olist's commission is not in the data, freight shown separately). Satisfaction ranked with a Bayesian average because group sizes range 2 to 9,295 — prior_weight = median reviewed orders per group (242 for categories, 895 for states), prior_mean at the matching grain (4.108 pair grain / 4.117 order grain). Category sensitivity check at half/double the weight: the worst 4 and best 4 hold at every value, only the 5th slot moves. Overlaps: bed_bath_table (3rd by GMV, 3rd-7th worst depending on weight) and Rio de Janeiro (2nd by GMV, worst state). Lateness check: most of the gap between states disappears among on-time orders (RJ -0.20 -> -0.04, AL -0.11 -> 0.00); Bahia is the exception (-0.18 -> -0.11). Branch reconciliation: 99,002 (order, category) pairs = 98,264 reviewed + 738 unreviewed; 98,199 orders = 97,467 reviewed + 732 unreviewed
+Business question 3 in progress. Definition decision found in the data: of 2,888 customers with 2+ non-canceled orders, 823 placed ALL of them on the same day (one session split across sellers), so "repeat" = orders on 2+ distinct days (~2,065 people)
 REMAINING: Power BI dashboard answering the 5 business questions (Q1 visuals must reproduce the bq1 bucket table exactly — it is the reference answer)
 README.md written — overview, architecture, star schema, full setup-from-clone instructions (including the `set -a; source pipeline/.env; set +a` step and why it is required), a "what the tests actually found" section carrying the six investigations, and the testing-decisions list. Every figure in it was re-verified against the live database rather than copied from this file
 screenshots/lineage-graph.png captured and embedded in the README, with a short read-off explaining the two properties the graph proves (no fact-to-fact edge, dim_date has no upstream) and why dim_geolocation is a leaf. Note the filename uses a HYPHEN
@@ -182,6 +190,8 @@ Fix, from dbt_project/, WITHOUT touching Smart App Control:
 stdlib `venv` COPIES the real python.exe instead of installing a trampoline, and the copy inherits the base interpreter's trust. Deleting the old .venv first is optional and arguably worse — leaving it in place lets `venv` overwrite the trampoline while site-packages survive, so the reinstall step has nothing to do (it reports "Checked 59 packages" and installs nothing). Confirm it took by checking that pyvenv.cfg has LOST its `uv = <version>` key and gained stdlib's `executable`/`command` keys. requirements-lock.txt is derived from uv.lock, not a second source of truth — delete or gitignore it.
 
 CONSEQUENCE, and the reason line 142 carries an exception: do NOT go back to `uv run dbt` on this machine. `uv run` syncs the environment before running and will rebuild the trampoline venv, putting the block right back. Use `source .venv/Scripts/activate` then a bare `dbt` — which also dodges the dbt Fusion problem, since the venv's dbt wins on PATH. If a pip launcher ever gets blocked too, `python -m dbt.cli.main` bypasses every .exe shim.
+
+UPDATE 2026-10-15: it happened. The SAME unchanged `.venv/Scripts/dbt.exe` (47,616 bytes, written 2026-09-22) that ran fine on 2026-10-01 is now blocked with the same "Control de aplicaciones" error — SAC reputation is not stable over time, so a launcher that passes today can fail later with no file change. Git Bash reports it as a bare "Permission denied", which does not look like SAC at all. Use `.venv/Scripts/python.exe -m dbt.cli.main <command>` from dbt_project/ (after exporting the .env vars); it prints a harmless "found in sys.modules" RuntimeWarning. The venv's python.exe (a real copied interpreter) is still allowed.
 
 Smart App Control CAN be turned off (Windows Security -> App & browser control), which would end this whole class of problem permanently — but it is IRREVERSIBLE without a clean Windows reinstall, so it was deliberately not done. The venv rebuild above takes two minutes and leaves SAC intact.
 
