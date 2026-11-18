@@ -25,7 +25,7 @@ Method
     - Pearson r between payment_installments and payment_value, and r² (share of the variation explained).
 */
 select
-    round(corr(payment_installments, payment_value)::numeric, 2) as corr_installments_payment_value
+    round(corr(payment_installments, payment_value)::numeric, 3) as corr_installments_payment_value
     , round(power(corr(payment_installments, payment_value), 2)::numeric, 3) as r_squared
     , count(*) as total_rows
 from {{ ref('fact_payments') }} as fact_payments
