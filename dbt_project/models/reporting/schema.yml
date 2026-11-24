@@ -1,0 +1,449 @@
+version: 2
+
+models:
+- name: rpt_seller_scores
+  description: |
+    Reporting table for the Power BI business question 5 page: one row per seller with 20+ orders (814 sellers).
+    Same logic as analyses/bq5_best_sellers.sql, where the method and findings are documented.
+    Materialized as a table, so it does not cascade-drop with the marts, but it must be rebuilt
+    (dbt run --select <mart>+) to pick up mart changes.
+    Ranks and percentiles are computed over all 814 sellers and do not recalculate under Power BI filters.
+  columns:
+  - name: rank_b
+    description: >
+      Main ranking: rank by score_b (45 review / 30 handover / 25 volume), 1 = best.
+    data_tests:
+    - not_null
+  - name: rank_a
+    description: >
+      Sensitivity ranking by score_a (30 review / 30 handover / 40 volume).
+    data_tests:
+    - not_null
+  - name: rank_c
+    description: >
+      Sensitivity ranking by score_c (equal thirds).
+    data_tests:
+    - not_null
+  - name: seller_key
+    description: >
+      Primary key, foreign key to dim_sellers.
+    data_tests:
+    - unique
+    - not_null
+    - relationships:
+        arguments:
+          to: ref('dim_sellers')
+          field: seller_key
+  - name: orders
+    description: >
+      Orders handled by the seller (one per seller, order pair), excluding canceled and unavailable orders.
+    data_tests:
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 20
+  - name: reviewed_orders
+    description: >
+      Orders with at least one review. A review on a multi-seller order counts for every seller on it.
+  - name: orders_with_handover
+    description: >
+      Orders that reached the carrier (delivered_carrier_date_key is not null).
+  - name: late_handovers
+    description: >
+      Orders where any of the seller's items reached the carrier after its shipping_limit_date.
+  - name: plain_avg_score
+    description: >
+      Unadjusted average review score (1-5), one score per order.
+    data_tests:
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 1
+          max_value: 5
+  - name: bayesian_score
+    description: >
+      Review score shrunk toward the prior mean (1-5). Prior weight = median reviewed orders per ranked seller.
+    data_tests:
+    - not_null
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 1
+          max_value: 5
+  - name: plain_late_handover_pct
+    description: >
+      Unadjusted late handover rate, 0-100.
+    data_tests:
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 100
+  - name: bayesian_late_handover_pct
+    description: >
+      Late handover rate shrunk toward the prior rate, 0-100. Prior weight = median orders with handover per ranked seller.
+    data_tests:
+    - not_null
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 100
+  - name: review_pct
+    description: >
+      Percentile of bayesian_score among ranked sellers, 0-100, 100 = best.
+    data_tests:
+    - not_null
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 100
+  - name: handover_pct
+    description: >
+      Percentile of the Bayesian late handover rate, 0-100, 100 = best (lowest late rate).
+    data_tests:
+    - not_null
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 100
+  - name: volume_pct
+    description: >
+      Percentile of orders among ranked sellers, 0-100, 100 = most orders.
+    data_tests:
+    - not_null
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 100
+  - name: score_a
+    description: >
+      Composite score, weights 30 / 30 / 40, 0-100.
+    data_tests:
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 100
+  - name: score_b
+    description: >
+      Main composite score, weights 45 review / 30 handover / 25 volume, 0-100.
+      Equals review_contribution + handover_contribution + volume_contribution.
+    data_tests:
+    - not_null
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 100
+  - name: score_c
+    description: >
+      Composite score, equal weights, 0-100.
+    data_tests:
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 100
+  - name: review_contribution
+    description: >
+      Points of score_b coming from reviews (review_pct x 0.45), 0-45.
+  - name: handover_contribution
+    description: >
+      Points of score_b coming from handover (handover_pct x 0.30), 0-30.
+  - name: volume_contribution
+    description: >
+      Points of score_b coming from volume (volume_pct x 0.25), 0-25.
+
+- name: rpt_orders
+  description: |
+    Reporting table for the Power BI business question 1 and 4 pages: one row per order, all 99,441 orders.
+    Same logic as analyses/bq1_delivery_delay_review_score.sql and analyses/bq4_payment_method_value_satisfaction.sql.
+    No status filter, because BQ1 and BQ4 use different ones: filter each page on in_bq1_scope or in_bq4_scope.
+    Verified to reproduce both analysis tables exactly.
+  columns:
+  - name: order_id
+    description: >
+      Primary key, foreign key to dim_orders. The unique test guards against payment or review joins fanning out.
+    data_tests:
+    - unique
+    - not_null
+    - relationships:
+        arguments:
+          to: ref('dim_orders')
+          field: order_id
+  - name: customer_key
+    description: >
+      Foreign key to dim_customers.
+    data_tests:
+    - not_null
+    - relationships:
+        arguments:
+          to: ref('dim_customers')
+          field: customer_key
+  - name: order_status
+    description: >
+      Order status from dim_orders.
+  - name: purchase_date_key
+    description: >
+      Foreign key to dim_date, purchase date.
+  - name: is_delayed
+    description: >
+      True when delivered after the estimated date (both cast to date). Null when not delivered.
+  - name: days_from_estimate
+    description: >
+      Delivered date minus estimated date, in days. Negative = early.
+  - name: delay_bucket
+    description: >
+      BQ1 bucket of days_from_estimate, same cut points as the analysis. Null when days_from_estimate is null.
+    data_tests:
+    - accepted_values:
+        arguments:
+          values: [ 'very early', 'early', 'slightly early', 'on time', 'slightly late', 'late', 'very late' ]
+    - not_null:
+        config:
+          where: "in_bq1_scope"
+  - name: delay_bucket_order
+    description: >
+      1 (very early) to 7 (very late). Use as "Sort by column" for delay_bucket in Power BI, which otherwise sorts alphabetically.
+    data_tests:
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 1
+          max_value: 7
+  - name: avg_review_score
+    description: >
+      One score per order (averaged when an order has several reviews), 1-5. Null when unreviewed.
+    data_tests:
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 1
+          max_value: 5
+  - name: has_review
+    description: >
+      True when the order has at least one review.
+    data_tests:
+    - not_null
+  - name: main_payment_type
+    description: >
+      Type of the largest payment (payment_sequential breaks ties). Null for the 1 order with no payments.
+    data_tests:
+    - accepted_values:
+        arguments:
+          values: [ 'credit_card', 'boleto', 'voucher', 'debit_card', 'not_defined' ]
+  - name: main_payment_installments
+    description: >
+      Installments of the largest payment.
+  - name: order_value
+    description: >
+      Sum of all payments for the order (matches items + freight within R$0.01 on 97,897 of 98,198 orders).
+    data_tests:
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 0
+  - name: payment_count
+    description: >
+      Number of payment rows for the order.
+  - name: mixed_payment_types
+    description: >
+      True when the order uses more than one payment type (mostly credit_card + voucher).
+  - name: in_bq1_scope
+    description: >
+      BQ1 page filter: delivered and days_from_estimate not null.
+    data_tests:
+    - not_null
+  - name: in_bq4_scope
+    description: >
+      BQ4 page filter: status not canceled or unavailable.
+    data_tests:
+    - not_null
+
+- name: rpt_customers
+  description: |
+    Reporting table for the Power BI business question 3 page: one row per person (customer_unique_id)
+    with at least one order that is not canceled or unavailable (94,990 people).
+    Same logic as the three analyses/bq3_* files. Session = purchase day; repeat = purchases on 2+ distinct days.
+    Distribution visuals use all rows; comparison visuals filter on in_comparison_scope.
+    Verified to reproduce the analysis tables exactly.
+  columns:
+  - name: customer_unique_id
+    description: >
+      Primary key, identifies the person across orders.
+    data_tests:
+    - unique
+    - not_null
+  - name: first_purchase_date_key
+    description: >
+      Date key (YYYYMMDD) of the first purchase.
+    data_tests:
+    - not_null
+  - name: purchase_days
+    description: >
+      Number of distinct purchase days (sessions).
+    data_tests:
+    - not_null
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 1
+  - name: total_orders
+    description: >
+      Orders that are not canceled or unavailable. Can exceed purchase_days when several orders share a day.
+  - name: is_repeat
+    description: >
+      True when purchase_days > 1 (2,065 people, 2.17% of all; 2.86% inside the comparison scope).
+    data_tests:
+    - not_null
+  - name: in_cohort
+    description: >
+      First purchase on or before 2018-03-01, so every customer had 6+ months to return (right-censoring control).
+    data_tests:
+    - not_null
+  - name: in_comparison_scope
+    description: >
+      Comparison page filter: in_cohort and a first session with item rows (56,885 people; 8 cohort customers have no items).
+    data_tests:
+    - not_null
+  - name: first_session_orders
+    description: >
+      Orders with items in the first session.
+  - name: first_session_value
+    description: >
+      Sum of item prices in the first session (freight excluded).
+    data_tests:
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 0
+  - name: first_session_distinct_sellers
+    description: >
+      Distinct sellers across all item rows of the first session.
+  - name: first_session_distinct_products
+    description: >
+      Distinct products across all item rows of the first session.
+  - name: first_session_avg_score
+    description: >
+      Average of the per-order review scores in the first session, 1-5.
+    data_tests:
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 1
+          max_value: 5
+  - name: first_session_any_late
+    description: >
+      True when any first-session order was delivered late. Null when none was delivered (1,119 people in the
+      comparison scope, mostly orders stuck in shipped, processing or invoiced).
+
+- name: rpt_category_satisfaction
+  description: |
+    Reporting table for the Power BI business question 2 page: one row per product category (74).
+    Same logic as analyses/bq2_category_revenue_satisfaction.sql; verified to reproduce it row by row.
+    Ranks are computed over all categories and do not recalculate under Power BI filters.
+  columns:
+  - name: product_category_name_english
+    description: >
+      Primary key, category name.
+    data_tests:
+    - unique
+    - not_null
+  - name: gmv_rank
+    description: >
+      Rank by GMV, 1 = largest.
+    data_tests:
+    - not_null
+  - name: gmv
+    description: >
+      Gross merchandise value, sum(price). The Olist commission is not in the data.
+    data_tests:
+    - not_null
+  - name: pct_of_total_gmv
+    description: >
+      Share of total GMV, 0-100.
+    data_tests:
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 100
+  - name: order_count
+    description: >
+      Distinct orders with at least one item in the category.
+  - name: item_count
+    description: >
+      Item rows in the category.
+  - name: total_freight_value
+    description: >
+      Sum of freight, shown separately from GMV.
+  - name: worst_satisfaction_rank
+    description: >
+      Rank by bayesian_score ascending, 1 = worst.
+  - name: bayesian_score
+    description: >
+      Review score shrunk toward the prior (weight = median reviewed orders per category, 242), 1-5.
+    data_tests:
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 1
+          max_value: 5
+  - name: plain_avg_score
+    description: >
+      Unadjusted average score at (order, category) grain, 1-5.
+    data_tests:
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 1
+          max_value: 5
+  - name: reviewed_orders
+    description: >
+      Reviewed (order, category) pairs.
+
+- name: rpt_state_satisfaction
+  description: |
+    Reporting table for the Power BI business question 2 page: one row per customer state (27).
+    Same logic as analyses/bq2_region_revenue_satisfaction.sql; verified to reproduce it row by row.
+    Ranks are computed over all states and do not recalculate under Power BI filters.
+  columns:
+  - name: customer_state
+    description: >
+      Primary key, two-letter state code.
+    data_tests:
+    - unique
+    - not_null
+  - name: gmv_rank
+    description: >
+      Rank by GMV, 1 = largest.
+    data_tests:
+    - not_null
+  - name: gmv
+    description: >
+      Gross merchandise value, sum(price).
+    data_tests:
+    - not_null
+  - name: pct_of_total_gmv
+    description: >
+      Share of total GMV, 0-100.
+    data_tests:
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 100
+  - name: order_count
+    description: >
+      Distinct orders shipped to the state.
+  - name: item_count
+    description: >
+      Item rows shipped to the state.
+  - name: total_freight_value
+    description: >
+      Sum of freight, shown separately from GMV.
+  - name: worst_satisfaction_rank
+    description: >
+      Rank by bayesian_score ascending, 1 = worst.
+  - name: bayesian_score
+    description: >
+      Review score shrunk toward the prior (weight = median reviewed orders per state, 895), 1-5.
+    data_tests:
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 1
+          max_value: 5
+  - name: plain_avg_score
+    description: >
+      Unadjusted average score at order grain, 1-5.
+    data_tests:
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 1
+          max_value: 5
+  - name: reviewed_orders
+    description: >
+      Reviewed orders shipped to the state.

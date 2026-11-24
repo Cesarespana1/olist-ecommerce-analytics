@@ -14,8 +14,8 @@ The goal was to build a complete pipeline — from raw data ingestion to busines
 
 | | |
 |---|---|
-| **Models** | 18 (9 staging, 9 marts) |
-| **Data quality tests** | 154 — 133 pass, 21 documented warnings, 0 errors |
+| **Models** | 23 (9 staging, 9 marts, 5 reporting) |
+| **Data quality tests** | 215 — 194 pass, 21 documented warnings, 0 errors |
 | **Grain** | order item · payment · review, bridged through `dim_orders` |
 
 ---
@@ -34,10 +34,11 @@ pipeline/load.py  ──► schema "raw"        chunked streaming ingestion, ide
         ▼
 dbt
   models/staging/  ──► type casting, cleaning, 1 model per raw table
-  models/marts/    ──► star schema
+  models/marts/     ──► star schema
+  models/reporting/ ──► one table per dashboard grain (order, customer, seller, category, state)
         │
         ▼
-Power BI  ──► dashboard connected to the marts
+Power BI  ──► dashboard connected to the reporting tables and the marts
 ```
 
 Ingestion runs as its own Docker Compose service that waits on the database healthcheck, so `docker compose up` is enough to go from an empty machine to a populated warehouse.
@@ -111,10 +112,10 @@ uv run dbt build
 
 ```bash
 uv run dbt test
-# expected: PASS=133  WARN=21  ERROR=0  TOTAL=154
+# expected: PASS=194  WARN=21  ERROR=0  TOTAL=215
 ```
 
-The 21 warnings are expected — they are the documented source-data gaps described below. Use `dbt test` rather than `dbt build` for this check: `build` runs the 18 models alongside the tests, so its TOTAL is a node count, not a test count.
+The 21 warnings are expected — they are the documented source-data gaps described below. Use `dbt test` rather than `dbt build` for this check: `build` runs the 23 models alongside the tests, so its TOTAL (238) is a node count, not a test count.
 
 ### Running on Windows
 
@@ -128,7 +129,7 @@ The repository ships a `.gitattributes` that forces LF line endings. This matter
 
 ## Data quality
 
-Tests are split across both layers on purpose, so a failure says *where* it broke: staging asserts what the source and the casting are responsible for, marts asserts what the dimensional model itself creates.
+Tests are split across the layers on purpose, so a failure says *where* it broke: staging asserts what the source and the casting are responsible for, marts asserts what the dimensional model itself creates, and reporting asserts each dashboard table's grain (a `unique` key that would catch a join fanning out) and the scale of every pre-computed score.
 
 The 21 warnings are documented source-data gaps — each investigated, none silenced with a threshold chosen to make red disappear.
 
@@ -181,12 +182,15 @@ The 21 warnings are documented source-data gaps — each investigated, none sile
     ├── profiles.yml           credentials via env_var(), no secrets
     ├── models/
     │   ├── staging/           sources.yml + schema.yml + 9 stg_* models
-    │   └── marts/             schema.yml + 6 dimensions + 3 facts
+    │   ├── marts/             schema.yml + 6 dimensions + 3 facts
+    │   └── reporting/         schema.yml + 5 rpt_* tables for the dashboard
     ├── analyses/              business-question SQL, compiled with ref() but never materialized
     └── packages.yml           dbt_utils
 ```
 
 There is deliberately no `models/intermediate/` layer — the staging models are thin enough that the marts read directly from them, and adding an empty layer would be cargo-culting.
+
+The `reporting/` layer is different: it feeds the dashboard, not other models. The analyses answer each business question in SQL, but they are never materialized, so Power BI cannot see them — and their hardest logic (one score per order, purchase-day sessions, Bayesian averages, percentile-based seller scores) would be fragile and untestable rebuilt in DAX. Each `rpt_*` table keeps that logic in SQL at the finest grain a page needs, so Power BI only filters and aggregates, and each one is verified to reproduce its analysis output exactly. They are materialized as tables: fast for Power BI to import, and they are not dropped when an upstream view is rebuilt — but they do need `dbt run --select <mart>+` to pick up mart changes.
 
 ---
 

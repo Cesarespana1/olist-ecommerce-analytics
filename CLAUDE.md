@@ -29,9 +29,10 @@ Ingestion script (pipeline/load.py, containerized as its own Docker Compose serv
 dbt:
   models/staging/      → cleanup, correct types, 1 model per raw table
   models/marts/         → final star schema (see below)
+  models/reporting/     → rpt_* tables, one per dashboard grain (materialized as TABLES)
   tests/                → uniqueness, not-null, referential integrity
         ↓
-Power BI (connected to dbt marts in Postgres)
+Power BI (connected to the rpt_* tables and the marts in Postgres)
 Star schema (final)
 
 Design rule applied: a number that can be summed/averaged/counted is a fact; everything else (categories, dates, descriptive identifiers) is a dimension. No fact table connects directly to another fact table — all of them go through dim_orders, which acts as a bridge dimension (this avoids the "fan-out"/row duplication problem in Power BI).
@@ -106,10 +107,13 @@ olist-ecommerce-analytics/
 │   ├── models/
 │   │   ├── staging/            sources.yml + 9 stg_* models (1 per raw table)
 │   │   │                       schema.yml (74 tests) + 9 stg_* models
-│   │   └── marts/              schema.yml (80 tests) + 9 models:
-│   │                           dim_customers, dim_date, dim_geolocation, dim_orders,
-│   │                           dim_products, dim_sellers,
-│   │                           fact_order_items, fact_payments, fact_reviews
+│   │   ├── marts/              schema.yml (80 tests) + 9 models:
+│   │   │                       dim_customers, dim_date, dim_geolocation, dim_orders,
+│   │   │                       dim_products, dim_sellers,
+│   │   │                       fact_order_items, fact_payments, fact_reviews
+│   │   └── reporting/          schema.yml (61 tests) + 5 tables: rpt_orders (BQ1+BQ4),
+│   │                           rpt_customers (BQ3), rpt_category_satisfaction + rpt_state_satisfaction (BQ2),
+│   │                           rpt_seller_scores (BQ5)
 │   ├── analyses/               bq1_delivery_delay_review_score.sql, bq1_delay_review_correlation.sql,
 │   │                           bq2_category_revenue_satisfaction.sql, bq2_region_revenue_satisfaction.sql,
 │   │                           bq2_region_lateness_check.sql, bq3_repeat_distribution.sql,
@@ -138,7 +142,7 @@ pipeline/load.py written and working: chunked streaming ingestion (pd.read_csv i
 dbt project initialized and connected to Postgres (dbt Core 1.12.0 + dbt-postgres 1.11.0; note dbt Fusion does not support Postgres, so run dbt via `uv run dbt` from dbt_project/)
 Staging models written — 9 models, 1 per raw table, with explicit type casting
 Mart models written — full star schema, 9 marts (dim_customers, dim_date, dim_geolocation, dim_orders, dim_products, dim_sellers, fact_order_items, fact_payments, fact_reviews)
-dbt tests written — 154 tests (74 staging + 80 marts): 133 pass, 21 documented warnings, 0 errors. Went from 152 to 154 when days_from_estimate gained a not_null (the 21st warning: same 8 undated delivered orders) and an accepted_range
+dbt tests written — 215 tests (74 staging + 80 marts + 61 reporting): 194 pass, 21 documented warnings, 0 errors. Before the reporting layer it was 154 (133 pass). Went from 152 to 154 when days_from_estimate gained a not_null (the 21st warning: same 8 undated delivered orders) and an accepted_range
 dbt docs generated (lineage graph viewable via target/static_index.html; port forwarding in Codespaces is unreliable, download the static file and open it locally)
 pipeline/.env.example written (POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB, HOST, PORT). KAGGLE_API_TOKEN was dropped — it was read by nothing (load.py reads only the 5 Postgres vars, and kagglehub authenticates via ~/.kaggle/kaggle.json or KAGGLE_USERNAME/KAGGLE_KEY, never that name)
 dbt_project/profiles.yml now lives in the repo instead of ~/.dbt/, using env_var() so it holds no credentials. ~/.dbt/profiles.yml deleted so there is no stale fallback. This closed a gap that was never on this list: before it, a clone could not run dbt at all
@@ -149,6 +153,12 @@ Business question 2 answered in SQL (dbt_project/analyses/bq2_*): revenue = GMV 
 Business question 3 answered in SQL (dbt_project/analyses/bq3_*). Definition decision found in the data: of 2,888 customers with 2+ non-canceled orders, 823 placed ALL of them on the same day (one session split across sellers), so "repeat" = purchases on 2+ distinct days (session = purchase day, via dense_rank). Full population: 2,065 of 94,990 (2.17%). That is understated by right-censoring, so the comparison files use a cohort: first purchase <= 2018-03-01 (data effectively ends 2018-08-29; only 1 qualifying order in Sep/Oct), giving every customer 6+ months to return -> 1,629 of 56,885 (2.86%). Cutoff sensitivity: none 2.17% / Apr 2.72% / Mar 2.86%, every difference keeps its direction. First-session comparison (one-time vs repeat): median value R$86.99 vs R$87.90 (no difference; means differ ~R$10 because one-time has more very expensive orders), score 4.08 vs 4.24, late 6.82% vs 4.56% (gap ~4.3 SE). Other direction: repeat rate 2.94% after an on-time first delivery vs 1.94% after a late one (73 people, gap ~4 SE); SP-only check keeps the gap (3.19% vs 2.13%). The NULL-lateness group (1,119) is first orders that never arrived (stuck in shipped/processing/invoiced), avg score 1.78. Count nuance: 94,990 (distribution, from dim_orders) vs 94,982 (comparison, inner join to items drops the 8 item-less orders). Distinct sellers/products per session must be counted from item rows across the session (session_items CTE), never by summing per-order distinct counts
 Business question 4 answered in SQL (dbt_project/analyses/bq4_*). One method per order = largest payment (row_number, payment_sequential tiebreaker; no different-type ties exist). Only 2,211 orders mix types (2,210 credit_card+voucher), out of 2,920 with 2+ payment rows. order_value = sum(payment_value), matches items+freight within R$0.01 on 97,897 of 98,198 orders. Credit card orders are larger (median R$109.51 vs R$81-94), satisfaction is flat across methods (4.09-4.19, only debit borderline at ~2 SE). Installments vs payment value on credit card payments (payment grain, because installments belong to a payment): Pearson r = 0.377, r² = 0.142, n = 75,905; order-level r identical; Spearman 0.473 (skew weakens Pearson). Data quirks found: 80 orders whose payment_sequential starts above 1 (gaps only at the start, payments still sum to items+freight — likely unrecorded failed attempts), 1 order with no payments, not_defined's 3 payments are all on canceled orders, 99.2% of orders have a review (far above real survey rates — the public dataset looks sampled with reviews in mind)
 Business question 5 answered in SQL (dbt_project/analyses/bq5_best_sellers.sql; header and findings written by the user, SQL drafted by Claude at the user's request). Composite score from three percent_rank() parts: Bayesian review score, Bayesian late-handover rate, volume (order count). Delivery = carrier HANDOVER vs shipping_limit_date (the only delivery step the seller controls), late if any of the seller's items in the order was late, counted once per (seller, order). A review on a multi-seller order (1.3% of orders) counts for every seller on it. Minimum 20 orders -> 814 of 3,053 sellers, 87.8% of (seller, order) pairs; seller median is 7 orders, max 1,847. Priors from the ranked sellers: weight 52 for both parts, mean score 4.099, late rate 5.44%. Main weights B = 45 review / 30 handover / 25 volume, compared against A 30/30/40 and C equal thirds: 8 of the top 10 are the same under all three, top 5 identical (only #1/#2 swap under A, 0.2 points apart). Part correlations: review-handover 0.44, review-volume 0.00 (the data argument for volume getting the lowest weight). The 10 largest sellers rank 30th-466th under B (largest is 258th, score 3.95). Min 30 (634 sellers) keeps 9 of the B top 10. #1 under B: c3cfdc64... (PR), 278 orders, plain 4.47 -> Bayesian 4.41, late 0.72% -> 1.46%. Exploration queries live in scratch/bq5_best_sellers.session.sql (gitignored)
+Reporting layer built (models/reporting/, 5 rpt_* models, 61 tests). Why it exists: analyses are never materialized, so Power BI cannot see them, and their hardest logic (one score per order, purchase-day sessions, cohort, Bayesian averages, percent_rank scoring) would be fragile and untestable in DAX. Rule: keep the FINEST grain a page needs and pre-compute only what DAX does badly, so slicers keep working. It does NOT contradict the "no intermediate layer" rule: intermediate models feed other models, reporting models feed the dashboard. rpt_seller_scores was written by the user; the other four by Claude at the user's request. Each one was verified to reproduce its analysis output EXACTLY (BQ1 buckets, BQ4 methods, all three BQ3 tables, BQ2 tables diffed row by row). Design points:
+  rpt_orders: ALL 99,441 orders, no status filter, because BQ1 (delivered + days_from_estimate not null) and BQ4 (not canceled/unavailable) filter differently. Each Power BI page filters on in_bq1_scope / in_bq4_scope instead. delay_bucket_order exists because Power BI sorts text alphabetically: use "Sort by column". Power BI has no CORR, so show the BQ1 r = -0.27 as a text card rather than a DAX Pearson measure.
+  rpt_customers: 94,990 people. in_cohort gives 56,893, but the comparison analyses show 56,885 because 8 cohort people have a first session with no item rows (dropped by the analyses' inner join). in_comparison_scope = in_cohort AND first session with items, so the dashboard gets 56,885 without anyone remembering the 8.
+  rpt_seller_scores / rpt_category_satisfaction / rpt_state_satisfaction: ranks and percentiles are computed over the whole population and do NOT recalculate under Power BI filters. Say so in each page subtitle. For "rank within the selection", use a DAX RANKX measure next to the stored national rank.
+  Materialized as TABLES (dbt_project.yml: reporting: +materialized: table): faster Power BI refresh, and a table is not cascade-dropped when an upstream view is rebuilt. The cost is staleness: always rebuild with `dbt run --select <mart>+`.
+  `dbt ls --resource-type test --select marts` now prints 83, not 80, because the 3 reporting relationships tests (to dim_sellers, dim_orders, dim_customers) touch both layers. The real split is 74 / 80 / 61 = 215.
 REMAINING: Power BI dashboard answering the 5 business questions (Q1 visuals must reproduce the bq1 bucket table exactly — it is the reference answer)
 README.md written — overview, architecture, star schema, full setup-from-clone instructions (including the `set -a; source pipeline/.env; set +a` step and why it is required), a "what the tests actually found" section carrying the six investigations, and the testing-decisions list. Every figure in it was re-verified against the live database rather than copied from this file
 screenshots/lineage-graph.png captured and embedded in the README, with a short read-off explaining the two properties the graph proves (no fact-to-fact edge, dim_date has no upstream) and why dim_geolocation is a leaf. Note the filename uses a HYPHEN
@@ -169,7 +179,7 @@ dbt does NOT read .env. pipeline/load.py calls load_dotenv(), so the pipeline pi
 
 profiles.yml resolution order: --profiles-dir flag, then DBT_PROFILES_DIR, then the current working directory, then ~/.dbt/. Because dbt is run from inside dbt_project/, the committed file wins automatically with no flag. `dbt debug` prints a "Using profiles.yml file at ..." line — read it to confirm which one loaded. Also note env_var() always returns a string, so `port` needs a `| int` filter or dbt rejects the type.
 
-`dbt build` TOTAL is a NODE count, not a test count. It runs models and tests together, so a `dbt build` TOTAL is 18 models + the test count, while `dbt test` TOTAL is tests only. Current figures come from `dbt test`: 154 tests, 133 pass, 21 warn, 0 errors. Confirm the split with `dbt ls --resource-type test --select staging|marts` (74 / 80). This file and the draft README once claimed "107 tests" by misreading a build summary — never quote a build TOTAL as a test count anywhere public.
+`dbt build` TOTAL is a NODE count, not a test count. It runs models and tests together, so a `dbt build` TOTAL is 23 models + the test count, while `dbt test` TOTAL is tests only. Current figures come from `dbt test`: 215 tests, 194 pass, 21 warn, 0 errors. Confirm the split with `dbt ls --resource-type test --select staging|marts|reporting` (74 / 83 / 61; marts shows 83 because 3 reporting relationships tests are counted under both layers). This file and the draft README once claimed "107 tests" by misreading a build summary — never quote a build TOTAL as a test count anywhere public.
 
 Timestamp not_null tests must be scoped PER COLUMN, not with one shared where clause. Each order timestamp becomes mandatory at a different lifecycle stage (created -> approved -> invoiced/processing -> shipped -> delivered, with canceled/unavailable as exits), so each needs its own scope:
   order_approved_at             where order_status not in ('created','canceled')   -> 14 nulls (was 160)
@@ -214,7 +224,7 @@ psql -c wraps MULTIPLE statements in one transaction, so `ALTER SYSTEM` inside a
 
 kagglehub needs NO Kaggle credentials for this dataset — confirmed on a fresh Windows machine with an empty cache and no ~/.kaggle/kaggle.json. The README prerequisite saying "a Kaggle account" is stricter than reality.
 
-Parity check for any new machine: `dbt test` must report PASS=133 WARN=21 ERROR=0 TOTAL=154, and `dbt build` PASS=151 WARN=21 TOTAL=172 (172 = 18 models + 154 tests). Both verified on Windows 2026-10-01 (via the activated venv, per the Smart App Control note).
+Parity check for any new machine: `dbt test` must report PASS=194 WARN=21 ERROR=0 TOTAL=215, and `dbt build` PASS=217 WARN=21 TOTAL=238 (238 = 23 models + 215 tests). Both verified on Windows 2026-11-23 (via the base-interpreter + PYTHONPATH command, per the Smart App Control note). The pre-reporting figures were 133/21/154 and 151/21/172.
 
 An accepted_range bound must sit OUTSIDE the observed range, not near it. days_from_estimate first got -150 / 150 and failed on 15 genuine late orders (152-188 days, spread evenly — a real tail, not garbage). Widened to -200 / 250 and the reason written into the YAML description, because loosening a failing test is exactly what this project otherwise refuses to do — it is legitimate only when the test was wrong rather than the data.
 
@@ -290,7 +300,7 @@ customer_id is unique per order while customer_unique_id identifies the person. 
 dim_date has no upstream source because it is generated with dbt_utils.date_spine — expected for a date dimension, but worth being ready to explain.
 The 21 remaining test warnings are documented source-data gaps, each investigated, not thresholds set to make red disappear. Each one now carries its explanation in the YAML description, so it renders into the dbt docs site rather than living only here.
 
-Final test suite: 154 tests across 18 models — 133 pass, 21 documented warnings, 0 errors.
+Final test suite: 215 tests across 23 models — 194 pass, 21 documented warnings, 0 errors.
 
 Style / preference notes
 The user prefers honest, calibrated explanations (neither optimistic nor pessimistic), with step-by-step reasoning before the final answer.
