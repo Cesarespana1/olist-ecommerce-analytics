@@ -15,7 +15,7 @@ The goal was to build a complete pipeline — from raw data ingestion to busines
 | | |
 |---|---|
 | **Models** | 23 (9 staging, 9 marts, 5 reporting) |
-| **Data quality tests** | 215 — 194 pass, 21 documented warnings, 0 errors |
+| **Data quality tests** | 221 — 200 pass, 21 documented warnings, 0 errors |
 | **Grain** | order item · payment · review, bridged through `dim_orders` |
 
 ---
@@ -112,10 +112,10 @@ uv run dbt build
 
 ```bash
 uv run dbt test
-# expected: PASS=194  WARN=21  ERROR=0  TOTAL=215
+# expected: PASS=200  WARN=21  ERROR=0  TOTAL=221
 ```
 
-The 21 warnings are expected — they are the documented source-data gaps described below. Use `dbt test` rather than `dbt build` for this check: `build` runs the 23 models alongside the tests, so its TOTAL (238) is a node count, not a test count.
+The 21 warnings are expected — they are the documented source-data gaps described below. Use `dbt test` rather than `dbt build` for this check: `build` runs the 23 models alongside the tests, so its TOTAL (244) is a node count, not a test count.
 
 ### Running on Windows
 
@@ -161,7 +161,7 @@ The 21 warnings are documented source-data gaps — each investigated, none sile
 
 1. How strong is the relationship between delivery delay and review score?
 2. Which product categories and regions generate the most revenue, and which have the worst satisfaction?
-3. Are there repeat customers, and what differentiates them from one-time buyers? *(2,997 of 96,096 customers ordered more than once — identified via `customer_unique_id`, since `customer_id` is regenerated per order.)*
+3. Are there repeat customers, and what differentiates them from one-time buyers?
 4. Is payment method related to order value or customer satisfaction?
 5. Which sellers perform best combining volume, delivery time, and review scores?
 

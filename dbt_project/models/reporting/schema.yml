@@ -447,3 +447,43 @@ models:
   - name: reviewed_orders
     description: >
       Reviewed orders shipped to the state.
+  - name: late_rate_pct
+    description: >
+      Share of reviewed orders delivered late, 0-100, among those with a known delivery outcome.
+      Slightly understated, because late orders are reviewed less often.
+    data_tests:
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 0
+          max_value: 100
+  - name: bayesian_gap
+    description: >
+      bayesian_score minus the all-orders prior mean (4.117). Negative = below the national average.
+    data_tests:
+    - not_null
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: -1
+          max_value: 1
+  - name: on_time_reviewed_orders
+    description: >
+      Reviewed orders delivered on time (is_delayed false).
+  - name: on_time_bayesian_score
+    description: >
+      Bayesian score on on-time orders only, with its own prior (weight = median on-time reviewed orders
+      per state, mean = national on-time mean 4.291), 1-5.
+    data_tests:
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: 1
+          max_value: 5
+  - name: on_time_bayesian_gap
+    description: >
+      on_time_bayesian_score minus the on-time prior mean. Compare with bayesian_gap: if the gap shrinks to ~0,
+      lateness accounts for the state's low score (RJ -0.20 to -0.04); if it stays, something else does (BA -0.18 to -0.11).
+    data_tests:
+    - not_null
+    - dbt_utils.accepted_range:
+        arguments:
+          min_value: -1
+          max_value: 1
