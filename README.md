@@ -165,7 +165,43 @@ The 21 warnings are documented source-data gaps — each investigated, none sile
 4. Is payment method related to order value or customer satisfaction?
 5. Which sellers perform best combining volume, delivery time, and review scores?
 
-> **Dashboard:** in progress. Screenshots pending.
+## Power BI dashboard
+
+The finished Power BI report is available at [`powerbi/dashboard.pbix`](powerbi/dashboard.pbix). The screenshots below show the five business-question pages. The Q2 page has separate category, state, and detail views.
+
+### Q1 — Delivery delay and review score
+
+![Q1 general dashboard](screenshots/BQ1-general.png)
+
+![Q1 detail dashboard](screenshots/BQ1-detail.png)
+
+### Q2 — Revenue and satisfaction by category and state
+
+![Q2 category satisfaction](screenshots/BQ2-cat-sat.png)
+
+![Q2 state satisfaction](screenshots/BQ2-sta-sat.png)
+
+![Q2 detail dashboard](screenshots/BQ2-detail.png)
+
+### Q3 — Repeat customers
+
+![Q3 repeat customers](screenshots/BQ3-repeat-customers.png)
+
+![Q3 detail dashboard](screenshots/BQ3-detail.png)
+
+### Q4 — Payment method, value, and satisfaction
+
+![Q4 general dashboard](screenshots/BQ4-general.png)
+
+### Q5 — Best sellers
+
+![Q5 best sellers](screenshots/BQ5-best-sellers.png)
+
+### dbt lineage
+
+The graph shows staging, marts, and reporting model dependencies. Analyses are hidden because they are separate, non-materialized SQL files.
+
+![dbt model lineage](screenshots/lineage-graph.png)
 
 ---
 
@@ -190,12 +226,12 @@ The 21 warnings are documented source-data gaps — each investigated, none sile
 
 There is deliberately no `models/intermediate/` layer — the staging models are thin enough that the marts read directly from them, and adding an empty layer would be cargo-culting.
 
-The `reporting/` layer is different: it feeds the dashboard, not other models. The analyses answer each business question in SQL, but they are never materialized, so Power BI cannot see them — and their hardest logic (one score per order, purchase-day sessions, Bayesian averages, percentile-based seller scores) would be fragile and untestable rebuilt in DAX. Each `rpt_*` table keeps that logic in SQL at the finest grain a page needs, so Power BI only filters and aggregates, and each one is verified to reproduce its analysis output exactly. They are materialized as tables: fast for Power BI to import, and they are not dropped when an upstream view is rebuilt — but they do need `dbt run --select <mart>+` to pick up mart changes.
+The `reporting/` layer is different: it feeds the dashboard, not other models. The analyses answer each business question in SQL, but they are never materialized, so Power BI cannot see them — and their hardest logic (one score per order, purchase-day sessions, Bayesian averages, percentile-based seller scores) would be fragile and untestable rebuilt in DAX. Each `rpt_*` table keeps that logic in SQL at the finest grain a page needs, so Power BI only filters and aggregates, and each one is verified to reproduce its analysis output exactly. They are materialized as tables: fast for Power BI to import, and they are not dropped when an upstream view is rebuilt — rebuild affected reporting tables after mart changes with `uv run dbt run --select <changed_mart>+`.
 
 ---
 
 ## Notes
 
-The dataset is a static historical export (2016–2018), so dbt models are materialized as views: rebuild cost is trivial and storage stays at zero. A production pipeline with incoming data would materialize the marts as tables.
+The dataset is a static historical export (2016–2018). Staging and mart models are views; reporting models are tables for Power BI consumption. A production pipeline with incoming data could use incremental or table materializations where appropriate.
 
 Author: **César Alejandro España Aragón**

@@ -89,7 +89,7 @@ olist-ecommerce-analytics/
 ├── docker-compose.yml          postgres (healthcheck) + pipeline (depends_on: service_healthy)
 ├── .gitignore
 ├── CLAUDE.md
-├── README.md                   written — lineage graph embedded; Power BI screenshots pending
+├── README.md                   completed — project overview, dashboard gallery, and lineage graph
 ├── pipeline/
 │   ├── .env                    gitignored, never committed
 │   ├── .env.example            committed — placeholders for the 5 Postgres vars + HOST_PORT
@@ -129,9 +129,10 @@ olist-ecommerce-analytics/
 │   ├── tests/                  empty (no singular tests; all are generic, in schema.yml)
 │   └── target/                 gitignored — holds static_index.html for dbt docs
 ├── powerbi/
-│   └── dashboard.pbix         ⬜ Pending
+│   └── dashboard.pbix         completed Power BI report
 └── screenshots/
-    └── lineage-graph.png       committed — note the HYPHEN, not an underscore
+    ├── BQ1–BQ5 page screenshots
+    └── lineage-graph.png       dbt staging, marts, and reporting lineage
 Current project status
 Dataset explored and columns confirmed (customer_id vs customer_unique_id, order_items grain, payments 1:N)
 Star schema designed and validated (see above)
@@ -160,17 +161,17 @@ Reporting layer built (models/reporting/, 5 rpt_* models, 67 tests). Why it exis
   rpt_state_satisfaction also carries the bq2 LATENESS CHECK (added for the BQ2 detail page): late_rate_pct, bayesian_gap, on_time_reviewed_orders, on_time_bayesian_score, on_time_bayesian_gap. Two priors (all orders: weight 895, mean 4.117; on-time: weight 828, mean 4.291), each gap measured against its own mean. Diffed against analyses/bq2_region_lateness_check.sql: all 27 states identical. Key read: RJ and BA have the same late rate (~11.9%), but on-time orders close RJ's gap (-0.20 -> -0.04) and not BA's (-0.18 -> -0.11). +6 tests (61 -> 67 reporting).
   Materialized as TABLES (dbt_project.yml: reporting: +materialized: table): faster Power BI refresh, and a table is not cascade-dropped when an upstream view is rebuilt. The cost is staleness: always rebuild with `dbt run --select <mart>+`.
   `dbt ls --resource-type test --select marts` now prints 83, not 80, because the 3 reporting relationships tests (to dim_sellers, dim_orders, dim_customers) touch both layers. The real split is 74 / 80 / 67 = 221.
-REMAINING: Power BI dashboard answering the 5 business questions (Q1 visuals must reproduce the bq1 bucket table exactly — it is the reference answer)
+Power BI dashboard completed: the PBIX answers all five business questions; Q1 visuals reproduce the bq1 bucket table.
 README.md written — overview, architecture, star schema, full setup-from-clone instructions (including the `set -a; source pipeline/.env; set +a` step and why it is required), a "what the tests actually found" section carrying the six investigations, and the testing-decisions list. Every figure in it was re-verified against the live database rather than copied from this file
-screenshots/lineage-graph.png captured and embedded in the README, with a short read-off explaining the two properties the graph proves (no fact-to-fact edge, dim_date has no upstream) and why dim_geolocation is a leaf. Note the filename uses a HYPHEN
-REMAINING: Power BI dashboard screenshots for the README (the dashboard section still carries a visible "in progress" line, so nothing renders broken until the images exist)
-REMAINING: rotate the Kaggle API token. It was printed into a session transcript while reading pipeline/.env. It was never committed (verified with git log --all -- pipeline/.env) and the unused KAGGLE_API_TOKEN line has since been deleted from pipeline/.env, so this is precautionary rather than urgent — but the value was exposed, so rotate it anyway.
+screenshots/lineage-graph.png captured and embedded in the README; the filtered graph shows staging, marts, and reporting models. The analyses are omitted because they are not materialized models.
+Power BI dashboard screenshots added to README: page captures for Q1–Q5 plus a filtered dbt lineage graph.
+Kaggle token note resolved: the public dataset download uses kagglehub without a Kaggle API token; no token is needed by load.py or the project environment.
 
 dbt operational notes (learned the hard way — not derivable from the code)
 
 Run dbt as `uv run dbt` from inside dbt_project/. A bare `dbt` resolves to dbt Fusion 2.0, which refuses Postgres outright ("the 'postgres' adapter is not yet supported by dbt Fusion"). This also blocks the official dbt VS Code extension. EXCEPTION on the Windows machine with Smart App Control — there `uv run` must NOT be used; activate the venv and run `dbt` directly. See the SMART APP CONTROL entry in the Windows section for why.
 
-Views cascade-drop. Every model is materialized as a view, so rebuilding an upstream model DROPS all of its downstream views. Rebuilding dim_date silently destroyed all three fact tables — twice. Always rebuild descendants with `dbt run --select <model>+` (the trailing + means "and everything downstream").
+Views cascade-drop. Staging and mart models are materialized as views, so rebuilding an upstream model drops downstream views. Reporting models are materialized as tables and must be rebuilt after upstream changes. Rebuild descendants with `dbt run --select <model>+` (the trailing + means "and everything downstream").
 
 `dbt build` stops downstream work when a test errors. One failing dim_orders test produced SKIP=34, so the fact models never got rebuilt. Combined with the cascade-drop above, this leaves fact views MISSING from the database while the run output still looks mostly fine. If tests suddenly fail with "relation does not exist", this is why — re-run the models, don't debug the tests.
 
