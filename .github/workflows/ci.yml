@@ -1,0 +1,80 @@
+name: Olist CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-validation:
+    name: Python ingestion validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install locked Python dependencies
+        run: uv sync --locked --project pipeline
+
+      - name: Check Python syntax
+        run: uv run --project pipeline python -m py_compile pipeline/load.py
+
+  dbt-validation:
+    name: dbt project validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install locked dbt dependencies
+        run: uv sync --locked --project dbt_project
+
+      - name: Create temporary dbt profile
+        env:
+          POSTGRES_DB: ci_dummy
+          HOST: localhost
+          POSTGRES_PASSWORD: ci_dummy
+          PORT: "5432"
+          POSTGRES_USER: ci_dummy
+        run: |
+          mkdir -p "$RUNNER_TEMP/dbt-profiles"
+          cp dbt_project/profiles.yml.example \
+            "$RUNNER_TEMP/dbt-profiles/profiles.yml"
+
+      - name: Install dbt packages
+        run: uv run --project dbt_project dbt deps --project-dir dbt_project
+
+      - name: Parse dbt project
+        env:
+          POSTGRES_DB: ci_dummy
+          HOST: localhost
+          POSTGRES_PASSWORD: ci_dummy
+          PORT: "5432"
+          POSTGRES_USER: ci_dummy
+        run: |
+          uv run --project dbt_project dbt parse \
+            --project-dir dbt_project \
+            --profiles-dir "$RUNNER_TEMP/dbt-profiles"
