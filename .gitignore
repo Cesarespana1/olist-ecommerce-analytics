@@ -226,3 +226,6 @@ __marimo__/
 
 # generated yml
 .user.yml
+
+# Local dbt profile (may contain credentials)
+/dbt_project/profiles.yml
