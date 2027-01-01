@@ -22,7 +22,7 @@ olist_dic = {
     "product_category_name_translation": "product_category_name_translation.csv"
 }
 
-def run(table_name: str, file_path: str, engine: Engine) -> None:
+def run(table_name: str, file_path: str, engine: Engine) -> int:
     """Loads CSV files into a Postgres database in chunks, targeting raw schema."""
 
     # Enabling iteration to load df in chunks
@@ -33,6 +33,7 @@ def run(table_name: str, file_path: str, engine: Engine) -> None:
     )
 
     first = True # Flag to detect the first chunk
+    row_count = 0
     for df_chunk in tqdm(df_iter):
         if first:
             df_chunk.head(0).to_sql(
@@ -51,6 +52,9 @@ def run(table_name: str, file_path: str, engine: Engine) -> None:
             schema="raw",
             index=False
         )
+        row_count += len(df_chunk)
+
+    return row_count
 
 def main() -> None:
     # Loads environment info
@@ -80,7 +84,7 @@ def main() -> None:
         )
 
     # List to provide info to the user
-    successful_list = []
+    successful_tables = {}
     failed_list = []
 
     # Loop through each CSV and call run()
@@ -88,15 +92,14 @@ def main() -> None:
         filepath = os.path.join(olist_folder, file_name)
 
         try:
-            run(table_name, filepath, engine)
-            successful_list.append(table_name)
+            successful_tables[table_name] = run(table_name, filepath, engine)
         except Exception as e:
             logger.error(f"{table_name} failed to load: {e}")
             failed_list.append(table_name)
 
     logger.info(
-        f"Ingested tables: {len(successful_list)}\nFailed tables: {len(failed_list)}\n"
-        f"Successfully loaded: {successful_list}\nFailed to load: {failed_list}"
+        f"Ingested tables: {len(successful_tables)}\nFailed tables: {len(failed_list)}\n"
+        f"Rows loaded by table: {successful_tables}\nFailed to load: {failed_list}"
     )
 
 if __name__ == "__main__":
